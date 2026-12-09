@@ -5,15 +5,33 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Required repo secrets (Settings → Secrets and variables → Actions):
-#   GCP_SA_KEY — Service account JSON key with Artifact Registry Writer + Cloud Run Admin (+ Service Account User).
-#   VITE_SUPABASE_URL — e.g. https://xxxx.supabase.co
-#   VITE_SUPABASE_PUBLISHABLE_KEY — anon / publishable key (safe to embed in the client bundle).
-# Optional:
-#   VITE_DEFAULT_APP_EMAIL, VITE_STRIPE_SUBSCRIPTION_CHECKOUT_URL
-#   VITE_PUBLIC_SITE_URL (canonical, e.g. https://rishtewalesardarji.in), VITE_ADSENSE_CLIENT (ca-pub-…)
+# Keyless deploy: GitHub OIDC -> Workload Identity Federation -> a deploy-only service account.
+# No service-account JSON key is stored in GitHub. This repository is public: never add a key back
+# (tests in src/test/workflow-security.test.ts fail the build if one is referenced).
+#
+# Repository or organization VARIABLES (Settings -> Secrets and variables -> Actions -> Variables):
+#   GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+#   GCP_DEPLOY_SERVICE_ACCOUNT      email of a deploy-only service account (Artifact Registry writer on
+#                                   AR_REPOSITORY, Cloud Run admin on SERVICE only, actAs on the runtime SA only)
+# Until both are set, every run stops in the preflight job with that message (red, never a silent skip).
+# Runs from main only. The workflow check is a convenience: the real limit is the provider's attribute
+# condition, e.g. assertion.repository=='<owner>/<repo>' && assertion.ref=='refs/heads/main'.
+# The Cloud Run and Artifact Registry APIs and the AR_REPOSITORY registry must already exist; a
+# deploy-only account cannot enable APIs or create registries.
+#
+# Repository secrets (build-time values; they end up in the public client bundle anyway):
+#   VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY
+# Optional: VITE_DEFAULT_APP_EMAIL, VITE_STRIPE_SUBSCRIPTION_CHECKOUT_URL,
+#   VITE_PUBLIC_SITE_URL (canonical, e.g. https://rishtewalesardarji.in), VITE_ADSENSE_CLIENT (ca-pub-...)
 #
 # Project/region: jr-consulting-co / us-central1 (edit env block to change).
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cloudrun-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   PROJECT_ID: jr-consulting-co
@@ -22,20 +40,50 @@ env:
   AR_REPOSITORY: rishtewalesardarji
 
 jobs:
-  deploy:
+  preflight:
+    name: Check keyless deploy setup
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check branch and Workload Identity Federation variables
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          DEPLOY_SA: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "${REF}" != "refs/heads/main" ]]; then
+            echo "::error::Not deployed: deploys run from main only (this run is on ${REF})."
+            exit 1
+          fi
+          if [[ -z "${WIF_PROVIDER}" || -z "${DEPLOY_SA}" ]]; then
+            echo "::error::Not deployed: set the Actions variables GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_DEPLOY_SERVICE_ACCOUNT (keyless Workload Identity Federation). Service-account JSON keys are not used any more."
+            exit 1
+          fi
+
+  deploy:
+    name: Build and deploy
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Authenticate to Google Cloud
-        id: auth
-        uses: google-github-actions/auth@v2
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        id: auth
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
 
       - name: Authorize Docker to Artifact Registry
         run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
@@ -66,10 +114,12 @@ jobs:
 
       - name: Deploy to Cloud Run
         run: |
+          set -euo pipefail
           IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPOSITORY}/${SERVICE}:${GITHUB_SHA}"
           gcloud run deploy "${SERVICE}" \
             --image "${IMAGE}" \
             --region "${REGION}" \
+            --project "${PROJECT_ID}" \
             --platform managed \
             --allow-unauthenticated \
             --port 80 \

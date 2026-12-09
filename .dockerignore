@@ -8,3 +8,6 @@ dist
 !.env.example
 supabase/.branches
 supabase/.temp
+
+# google-github-actions/auth credential files (never ship them in an image)
+gha-creds-*.json

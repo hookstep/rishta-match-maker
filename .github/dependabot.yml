@@ -1,0 +1,10 @@
+# Keeps the commit-SHA pins in .github/workflows current (Dependabot updates the SHA and the version comment).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

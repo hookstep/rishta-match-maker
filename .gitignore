@@ -29,3 +29,6 @@ dist-ssr
 
 # Supabase CLI (created by `supabase link`)
 supabase/.temp/
+
+# google-github-actions/auth credential files
+gha-creds-*.json
