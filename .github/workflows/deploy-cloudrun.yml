@@ -13,7 +13,11 @@ on:
 #   GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
 #   GCP_DEPLOY_SERVICE_ACCOUNT      email of a deploy-only service account (Artifact Registry writer on
 #                                   AR_REPOSITORY, Cloud Run admin on SERVICE only, actAs on the runtime SA only)
-# Until both are set, a push skips the deploy job with a notice, and a manual run fails with that message.
+# Until both are set, every run stops in the preflight job with that message (red, never a silent skip).
+# Runs from main only. The workflow check is a convenience: the real limit is the provider's attribute
+# condition, e.g. assertion.repository=='<owner>/<repo>' && assertion.ref=='refs/heads/main'.
+# The Cloud Run and Artifact Registry APIs and the AR_REPOSITORY registry must already exist; a
+# deploy-only account cannot enable APIs or create registries.
 #
 # Repository secrets (build-time values; they end up in the public client bundle anyway):
 #   VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY
@@ -41,32 +45,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    outputs:
-      ready: ${{ steps.check.outputs.ready }}
     steps:
-      - name: Check Workload Identity Federation variables
-        id: check
+      - name: Check branch and Workload Identity Federation variables
         env:
           WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           DEPLOY_SA: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
-          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
         run: |
-          if [[ -n "${WIF_PROVIDER}" && -n "${DEPLOY_SA}" ]]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "ready=false" >> "$GITHUB_OUTPUT"
-          msg="Deploy skipped: set the Actions variables GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_DEPLOY_SERVICE_ACCOUNT (keyless Workload Identity Federation). Service-account JSON keys are not used any more."
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-            echo "::error::${msg}"
+          if [[ "${REF}" != "refs/heads/main" ]]; then
+            echo "::error::Not deployed: deploys run from main only (this run is on ${REF})."
             exit 1
           fi
-          echo "::notice::${msg}"
+          if [[ -z "${WIF_PROVIDER}" || -z "${DEPLOY_SA}" ]]; then
+            echo "::error::Not deployed: set the Actions variables GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_DEPLOY_SERVICE_ACCOUNT (keyless Workload Identity Federation). Service-account JSON keys are not used any more."
+            exit 1
+          fi
 
   deploy:
     name: Build and deploy
     needs: preflight
-    if: needs.preflight.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

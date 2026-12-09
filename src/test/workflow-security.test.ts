@@ -12,12 +12,14 @@ const DEPLOY = "deploy-cloudrun.yml";
 
 type Workflow = { name: string; text: string; code: string };
 
-/** Drops whole-line comments and trailing ` # ...` comments, so documentation cannot trip or satisfy a check. */
+/**
+ * Drops whole-line comments only, so documentation cannot trip or satisfy a check. A ` #` inside a
+ * value or a run: script stays, so nothing after it can hide from the checks.
+ */
 function stripComments(text: string): string {
   return text
     .split("\n")
     .filter((line) => !/^\s*#/.test(line))
-    .map((line) => line.replace(/\s+#.*$/, ""))
     .join("\n");
 }
 
@@ -66,17 +68,25 @@ describe("GitHub Actions workflows", () => {
     }
   });
 
-  it.each(workflows)("$name sets token permissions and never write-all", ({ code }) => {
-    expect(code).toMatch(/^\s*permissions:/m);
+  it.each(workflows)("$name sets top-level token permissions and never write-all", ({ code }) => {
+    expect(code).toMatch(/^permissions:/m);
     expect(code).not.toMatch(/permissions:\s*write-all/);
   });
 
   it.each(workflows)("$name checks out without persisting the GitHub token", ({ code }) => {
     const lines = code.split("\n");
     lines.forEach((line, i) => {
-      if (!/uses:\s*actions\/checkout@/.test(line)) return;
-      const step = lines.slice(i + 1, i + 4).join("\n");
-      expect(step, `checkout at line ${i + 1}`).toMatch(/persist-credentials:\s*false/);
+      const m = line.match(/^(\s*)(-\s+)?uses:\s*actions\/checkout@/);
+      if (!m) return;
+      // The step runs until the next line at the step's own indent or shallower.
+      const stepIndent = m[2] ? m[1].length : m[1].length - 2;
+      const body: string[] = [];
+      for (const next of lines.slice(i + 1)) {
+        const indent = next.length - next.trimStart().length;
+        if (next.trim() !== "" && indent <= stepIndent) break;
+        body.push(next);
+      }
+      expect(body.join("\n"), `checkout at line ${i + 1}`).toMatch(/^\s+persist-credentials:\s*false\s*$/m);
     });
   });
 
@@ -98,11 +108,17 @@ describe("Cloud Run deploy", () => {
     expect(code).toMatch(/service_account:\s*\$\{\{\s*vars\.GCP_DEPLOY_SERVICE_ACCOUNT\s*\}\}/);
   });
 
-  it("skips the deploy job until the federation variables exist", () => {
+  it("stops, red, until the federation variables exist, and only deploys main", () => {
     expect(code).toMatch(/needs:\s*preflight/);
-    expect(code).toMatch(/if:\s*needs\.preflight\.outputs\.ready\s*==\s*'true'/);
     expect(code).toMatch(/WIF_PROVIDER:\s*\$\{\{\s*vars\.GCP_WORKLOAD_IDENTITY_PROVIDER\s*\}\}/);
     expect(code).toMatch(/DEPLOY_SA:\s*\$\{\{\s*vars\.GCP_DEPLOY_SERVICE_ACCOUNT\s*\}\}/);
+    expect(code).toMatch(/-z "\$\{WIF_PROVIDER\}" \|\| -z "\$\{DEPLOY_SA\}"[\s\S]*?::error::Not deployed[\s\S]*?exit 1/);
+    expect(code).toMatch(/"\$\{REF\}" != "refs\/heads\/main"[\s\S]*?exit 1/);
+    expect(code).not.toMatch(/::notice::/);
+  });
+
+  it("never cancels a deploy halfway", () => {
+    expect(code).toMatch(/cancel-in-progress:\s*false/);
   });
 
   it("does not run for pull requests (forks never reach the deploy identity)", () => {
