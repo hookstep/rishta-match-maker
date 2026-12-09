@@ -1,5 +1,3 @@
-// @vitest-environment node
-//
 // Guards for .github/workflows. This repository is public, so a workflow that reads a
 // service-account JSON key, or runs an action by a movable tag, is a way into the whole
 // GCP project. The deploy must stay keyless (Workload Identity Federation).
