@@ -2,10 +2,12 @@
 // service-account JSON key, or runs an action by a movable tag, is a way into the whole
 // GCP project. The deploy must stay keyless (Workload Identity Federation).
 import { readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-const WORKFLOWS_DIR = fileURLToPath(new URL("../../.github/workflows/", import.meta.url));
+// __dirname, not import.meta.url: under the jsdom environment import.meta.url is not a file: URL.
+const REPO_ROOT = path.resolve(__dirname, "../..");
+const WORKFLOWS_DIR = path.join(REPO_ROOT, ".github", "workflows");
 const DEPLOY = "deploy-cloudrun.yml";
 
 type Workflow = { name: string; text: string; code: string };
@@ -23,7 +25,7 @@ const workflows: Workflow[] = readdirSync(WORKFLOWS_DIR)
   .filter((name) => /\.ya?ml$/.test(name))
   .sort()
   .map((name) => {
-    const text = readFileSync(WORKFLOWS_DIR + name, "utf8");
+    const text = readFileSync(path.join(WORKFLOWS_DIR, name), "utf8");
     return { name, text, code: stripComments(text) };
   });
 
@@ -110,10 +112,7 @@ describe("Cloud Run deploy", () => {
 
 describe("Docker build context", () => {
   it("never includes the auth action's credential file", () => {
-    const dockerignore = readFileSync(
-      fileURLToPath(new URL("../../.dockerignore", import.meta.url)),
-      "utf8",
-    );
+    const dockerignore = readFileSync(path.join(REPO_ROOT, ".dockerignore"), "utf8");
     expect(dockerignore.split("\n")).toContain("gha-creds-*.json");
   });
 });
